@@ -30,6 +30,10 @@ class CrosswordPuzzle(BaseModel):
     def current_grid(self) -> Grid:
         return self.grid_history[-1]
 
+    def get_clue(self, clue_id: str) -> Optional[Clue]:
+        """Get a clue by its ID (e.g. '1A', '2D')."""
+        return next((c for c in self.clues if c.id == clue_id.upper()), None)
+
     def add_clue(self, clue: Clue) -> None:
         """Add a new clue to the puzzle"""
         
@@ -74,8 +78,19 @@ class CrosswordPuzzle(BaseModel):
             new_grid.cells[row][col].value = char
 
         self.grid_history.append(new_grid)
-        
+
+        clue.answer = "".join(chars)
         clue.answered = True
+        self.clue_history.append(self.clues.index(clue))
+
+    def delete_answer(self, clue: Clue) -> None:
+        """Remove the guess for a clue and mark it as unanswered."""
+        new_grid = self.current_grid.model_copy(deep=True)
+        for row, col in clue.cells():
+            new_grid.cells[row][col].value = None
+        self.grid_history.append(new_grid)
+        clue.answer = None
+        clue.answered = False
         self.clue_history.append(self.clues.index(clue))
 
     def reveal_clue_answer(self, clue: Clue) -> None:
@@ -112,6 +127,14 @@ class CrosswordPuzzle(BaseModel):
         self.grid_history.pop()
         clue_idx = self.clue_history.pop()
         self.clues[clue_idx].answered = False
+
+    def without_answers(self) -> "CrosswordPuzzle":
+        """Return a copy of the puzzle with all clue answers removed"""
+        clues_without_answers = [
+            clue.model_copy(update={"answer": "".join(c or "_" for c in self.get_current_clue_chars(clue))})
+            for clue in self.clues
+        ]
+        return self.model_copy(update={"clues": clues_without_answers})
 
     def reset(self) -> None:
         """Reset the puzzle to its initial state"""
