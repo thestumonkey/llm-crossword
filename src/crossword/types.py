@@ -1,6 +1,6 @@
 from enum import Enum
 from typing import Dict, List, Optional, Tuple
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field
 
 class Direction(str, Enum):
     ACROSS = "across"
@@ -16,15 +16,10 @@ class Clue(BaseModel):
     text: str
     direction: Direction
     length: int = Field(gt=0)
-    row: int = Field(ge=0)  
+    row: int = Field(ge=0)
     col: int = Field(ge=0)
     answer: Optional[str] = None
     answered: bool = False
-
-    @computed_field
-    @property
-    def id(self) -> str:
-        return f"{self.number}{'A' if self.direction == Direction.ACROSS else 'D'}"
 
     def cells(self) -> List[Tuple[int, int]]:
         """Return list of (row, col) coordinates for this clue"""
@@ -38,7 +33,7 @@ class Clue(BaseModel):
 
 class Grid(BaseModel):
     width: int = Field(gt=0)
-    height: int = Field(gt=0) 
+    height: int = Field(gt=0)
     cells: List[List[Cell]]
 
     def initialize_empty(self) -> None:

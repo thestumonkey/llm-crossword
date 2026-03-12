@@ -15,10 +15,10 @@ class CrosswordPuzzle(BaseModel):
         super().__init__(**data)
         if not self.grid_history:
             # Initialize empty grid with cells
-            cells = [[Cell(row=r, col=c, value=None) 
+            cells = [[Cell(row=r, col=c, value=None)
                      for c in range(self.width)]
                     for r in range(self.height)]
-            
+
             initial_grid = Grid(
                 width=self.width,
                 height=self.height,
@@ -30,21 +30,17 @@ class CrosswordPuzzle(BaseModel):
     def current_grid(self) -> Grid:
         return self.grid_history[-1]
 
-    def get_clue(self, clue_id: str) -> Optional[Clue]:
-        """Get a clue by its ID (e.g. '1A', '2D')."""
-        return next((c for c in self.clues if c.id == clue_id.upper()), None)
-
     def add_clue(self, clue: Clue) -> None:
         """Add a new clue to the puzzle"""
-        
+
         # check for unqiue id
         if any(c.number == clue.number for c in self.clues):
             raise InvalidClueError(f"Clue with number {clue.number} already exists")
 
-        # check for valid position                     
+        # check for valid position
         if not self._validate_clue_chars_position(clue):
             raise InvalidClueError(f"Clue {clue.number} position is invalid")
-                              
+
         self.clues.append(clue)
 
     def _validate_clue_chars_position(self, clue: Clue) -> bool:
@@ -56,11 +52,11 @@ class CrosswordPuzzle(BaseModel):
         return clue.row + clue.length <= self.height
 
     def get_current_clue_chars(self, clue: Clue) -> List[Optional[str]]:
-        """Get current characters in the grid for a given clue"""     
+        """Get current characters in the grid for a given clue"""
         if clue not in self.clues:
             raise InvalidClueError("Clue not found in puzzle")
-        
-        return [self.current_grid.cells[row][col].value 
+
+        return [self.current_grid.cells[row][col].value
                 for row, col in clue.cells()]
 
     def set_clue_chars(self, clue: Clue, chars: List[str]) -> None:
@@ -73,31 +69,20 @@ class CrosswordPuzzle(BaseModel):
 
         # Create new grid based on current state
         new_grid = self.current_grid.model_copy(deep=True)
-        
+
         for (row, col), char in zip(clue.cells(), chars):
             new_grid.cells[row][col].value = char
 
         self.grid_history.append(new_grid)
 
-        clue.answer = "".join(chars)
         clue.answered = True
-        self.clue_history.append(self.clues.index(clue))
-
-    def delete_answer(self, clue: Clue) -> None:
-        """Remove the guess for a clue and mark it as unanswered."""
-        new_grid = self.current_grid.model_copy(deep=True)
-        for row, col in clue.cells():
-            new_grid.cells[row][col].value = None
-        self.grid_history.append(new_grid)
-        clue.answer = None
-        clue.answered = False
         self.clue_history.append(self.clues.index(clue))
 
     def reveal_clue_answer(self, clue: Clue) -> None:
         """Reveal the answer for a specific clue"""
         if not clue.answer:
             raise InvalidClueError("No answer available for this clue")
-            
+
         self.set_clue_chars(clue, list(clue.answer))
 
     def reveal_all(self) -> None:
@@ -115,7 +100,7 @@ class CrosswordPuzzle(BaseModel):
     def validate_clue_chars(self, clue: Clue) -> bool:
         """Check if the current entry for a clue is correct"""
         return self.get_current_clue_chars(clue) == list(clue.answer)
-    
+
     def validate_all(self) -> bool:
         """Check if all entries in the puzzle are correct"""
         return all(self.validate_clue_chars(clue) for clue in self.clues if clue.answer)
@@ -128,24 +113,16 @@ class CrosswordPuzzle(BaseModel):
         clue_idx = self.clue_history.pop()
         self.clues[clue_idx].answered = False
 
-    def without_answers(self) -> "CrosswordPuzzle":
-        """Return a copy of the puzzle with all clue answers removed"""
-        clues_without_answers = [
-            clue.model_copy(update={"answer": "".join(c or "_" for c in self.get_current_clue_chars(clue))})
-            for clue in self.clues
-        ]
-        return self.model_copy(update={"clues": clues_without_answers})
-
     def reset(self) -> None:
         """Reset the puzzle to its initial state"""
         self.grid_history = [self.grid_history[0]]
         self.clue_history = []
         for clue in self.clues:
             clue.answered = False
-            
+
     def __repr__(self):
         return f"<CrosswordPuzzle width={self.width} height={self.height} clues={len(self.clues)}>"
-    
+
     def __str__(self):
         # Box drawing characters
         TOP_LEFT = "┌"
