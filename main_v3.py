@@ -21,7 +21,7 @@ logging.basicConfig(level=logging.DEBUG, format="%(levelname)s %(name)s: %(messa
 logger = logging.getLogger("crossword")
 
 puzzle = load_puzzle("data/easy.json")
-current_possibilities: dict = {}  # last filtered+pruned possibilities, for TUI display
+current_possibilities: dict = {}  # cumulative possibilities across all fragments, for TUI display
 
 class PUZZLE_TYPE(str, Enum):
     EASY = "easy"
@@ -149,22 +149,6 @@ def find_crossing_solutions(
 
 # ── Placement ─────────────────────────────────────────────────────────────────
 
-def confidence_from_solution_count(solution_count: int) -> int:
-    """Derive a confidence score (1-5) from how many solutions the search found.
-
-    Fewer solutions means the placed answer was more constrained — we had less
-    choice, so we're more confident it's correct. More solutions means we
-    picked one from many alternatives — lower confidence, delete this first
-    if a conflict arises later.
-
-        1 solution  → 5 (only one consistent answer existed)
-        2 solutions → 4
-        3 solutions → 3
-        4 solutions → 2
-        5 solutions → 1 (many equally valid options — least certain)
-    """
-    return max(1, 6 - solution_count)
-
 
 def place_best_solution(solutions: list) -> tuple[list, list, list]:
     """Place the solution covering the most clues onto the grid.
@@ -180,7 +164,7 @@ def place_best_solution(solutions: list) -> tuple[list, list, list]:
     """
     placed, replaced, errors = [], [], []
     best_solution = max(solutions, key=len)
-    confidence = confidence_from_solution_count(len(solutions))
+    confidence = max(1, 6 - len(solutions))  # fewer solutions → higher confidence
     for clue_id, word in best_solution.items():
         clue = puzzle.get_clue(clue_id)
         if clue is None:
@@ -258,8 +242,10 @@ def solve_fragment(candidates: dict) -> dict:
     prune_by_crossing_compatibility(possibilities, crossing_pairs)
 
     global current_possibilities
-    current_possibilities = {cid: [w for w in words if w != SKIP]
-                             for cid, words in possibilities.items()}
+    current_possibilities.update({
+        cid: [w for w in words if w != SKIP]
+        for cid, words in possibilities.items()
+    })
 
     clue_ids = list(possibilities.keys())
     solutions: list = []
@@ -366,12 +352,12 @@ def select_puzzle(puzzle_type: PUZZLE_TYPE):
 
 
 SYSTEM_PROMPT = (
-    "You are an expert crossword puzzle solver. "
-
+    "You are an expert crossword puzzle solver, well versed in strategies on solving order and the likelihood of a word being correct depoending on position "
+    "You will the crossword, calling get_group(clue_id) and then calling solve_fragment with your guess candidates so that I can see progress over time"
     "CROSSWORD NOTATION — numbers in parentheses are word lengths: "
     "  (7,3) = two-word answer: 7-letter word + 3-letter word = 10 letters total, written as one string. "
     "  (4) = single 4-letter word. "
-    "  Always think of the actual phrase first, then concatenate without spaces: CRASH+HELMET = CRASHHELMET. "
+    "  Always think of the actual phrase first, then concatenate without spaces or symbols/punctuation: CRASH HELMET = CRASHHELMET. "
     "  Never invent nonsense — every candidate must be a real English word or well-known phrase. "
 
     "READING get_group OUTPUT: "
@@ -382,17 +368,18 @@ SYSTEM_PROMPT = (
     "  One get_group call gives you EVERYTHING for the whole fragment. "
 
     "Workflow — repeat until complete: "
-    "  1. If clue texts are not in context, call list_clues() once. "
-    "     If the user message already lists clue texts, skip this. "
-    "  2. Pick one unanswered clue, prioritising those with most crossing letters already filled. Call get_group(clue_id). "
-    "  3. IMMEDIATELY call solve_fragment — do NOT call get_group again. "
-    "     You already have every clue in the fragment from step 2. "
-    "     Format: {\"clue_id\": [\"WORD1\", \"WORD2\", ...], ...} "
-    "     - Only include a clue if you have at least one answer you believe in. Omit clues you are uncertain about. "
-    "     - First candidate is your best guess. Additional candidates are real alternatives. "
-    "     - Exact letter count required. No spaces. Distinct candidates only. "
-    "     - The server finds crossing-consistent solutions and places the best one automatically. "
-    "     - Conflicting letters in the grid are fine to submit — the server resolves conflicts. "
+    "  1. Call list_clues() to get the full clue list and pick a starting clue. "
+    "     If the user message already lists all unanswered clues with their texts, skip this. "
+    "  2. Pick an unanswered clue, prioritising those with fewest blank letters and short words "
+    "     Call get_group(clue_id) — returns the clue text, length, current letters, and all crossing clues with the same. "
+    "     Your aim is to solve the clues in the fragment.  If you know some but not all you can submit with solve_fragment. Do not try to hold all the solutions in memory, solve_fragment function is your friend and will help you."
+    "  3. Onece you have a collection of solutions for the clues from get_group call, call solve_fragment with candidates for every clue in the group. "
+    "     Format: {\"clue_id\": [\"WORD1\", \"WORD2\", ...], ...} provide alternate answers whenever you can"
+    "     - Only include a clue if you have at least one answer you believe in. "
+    "     - First candidate is your best guess. include all valid answers you can generate for the clue. Additional candidates are real alternatives which should be included unless you are positive the single answer is correct. try for 5"
+    "     - Exact letter count required. No spaces or punctuation. Distinct candidates only. "
+    "     - Conflicting grid letters are fine to submit — the server resolves conflicts. "
+    "     - whener you feel you have solved a clue as well as all of it's crossings you will call solve_fragment to save them"
     "  4. Check solve_fragment response: "
     "     - 'unanswered_remaining' = how many clues still need answers. "
     "     - If 'complete': true — call validate immediately. "
@@ -600,7 +587,19 @@ class AgentRunner:
                 await self._handle_complete(tool_calls_total, session_tokens, session_start)
                 break
 
-            if any_successful_guess:
+            called_solve = any(tc.function.name == "solve_fragment" for tc in msg.tool_calls)
+
+            # If get_group was called but solve_fragment was not, enforce it now.
+            # This prevents the LLM from gathering multiple groups before committing.
+            if last_group_target and not called_solve:
+                self.messages.append({"role": "user", "content":
+                    f"You retrieved the {last_group_target} group. "
+                    f"You MUST call solve_fragment now with your candidates. "
+                    f"Do NOT call get_group again."
+                })
+                self.cb.file_log(f"ENFORCED: injected solve_fragment directive for {last_group_target}")
+            elif any_successful_guess or called_solve:
+                # Prune after solve_fragment to keep context small.
                 self._prune_history(last_group_target)
         else:
             self.cb.log(f"[bold yellow]Reached {self.MAX_TOOL_CALLS} tool calls — stopping.[/bold yellow]")
@@ -681,13 +680,12 @@ class AgentRunner:
         self.cb.on_refresh()
 
     def _prune_history(self, last_group_target: str | None) -> None:
-        """Reset message history to system prompt + continuation message."""
+        """Reset message history to system prompt + short continuation."""
         answered = sum(1 for c in puzzle.clues if c.answered)
         total = len(puzzle.clues)
-        remaining = "\n".join(
-            f"{c.id} ({c.length} letters): {c.text}"
-            for c in puzzle.clues if not c.answered
-        )
+        unanswered_ids = [c.id for c in puzzle.clues if not c.answered]
+
+        # Suggest finishing the current group before moving on.
         group_hint = ""
         if last_group_target:
             group_info = puzzle.get_group_info(last_group_target)
@@ -696,12 +694,18 @@ class AgentRunner:
                 if e["id"] != last_group_target and not puzzle.get_clue(e["id"]).answered
             ]
             if unanswered_crossings:
-                group_hint = f"You were solving the {last_group_target} group. Finish its unanswered crossings first: {', '.join(unanswered_crossings)}.\n"
+                group_hint = f"Still unsolved in current group: {', '.join(unanswered_crossings)}. "
+
+        content = (
+            f"{answered}/{total} clues placed. {group_hint}"
+            f"Remaining: {', '.join(unanswered_ids)}. "
+            f"Pick one, call get_group, then solve_fragment."
+        )
         self.messages[:] = [
             self.messages[0],
-            {"role": "user", "content": f"{group_hint}Continue solving. Do NOT call list_clues — unanswered clues are listed here:\n{remaining}"},
+            {"role": "user", "content": content},
         ]
-        self.cb.file_log(f"PRUNED: history reset after placement ({answered}/{total} answered)")
+        self.cb.file_log(f"PRUNED: history reset ({answered}/{total} answered)")
 
 
 if __name__ == "__main__":

@@ -177,6 +177,8 @@ class SolverPuzzle(CrosswordPuzzle):
             })
             entry = {
                 "id": clue.id,
+                "clue": clue.text,
+                "length": clue.length,
                 "answer": self._answer_str(clue),
                 "intersects": intersects,
                 "answered_crossings": answered_crossings,

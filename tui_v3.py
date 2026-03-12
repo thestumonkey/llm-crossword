@@ -143,15 +143,21 @@ class CrosswordApp(App):
         self.query_one("#debug-container").toggle_class("hidden")
 
     def _refresh_possibilities(self) -> None:
+        if not server.current_possibilities:
+            return
         pane = self.query_one("#possibilities-pane", NoFocusLog)
         pane.clear()
         for clue_id, words in server.current_possibilities.items():
             clue = server.puzzle.get_clue(clue_id)
-            label = f"[yellow]{clue_id}[/yellow]"
+            answered = clue and clue.answered
+            id_style = "dim" if answered else "yellow"
+            label = f"[{id_style}]{clue_id}[/{id_style}]"
             if clue:
                 label += f" [dim]({clue.length}) {clue.text}[/dim]"
             pane.write(label)
-            pane.write(f"  {', '.join(words)}")
+            if words:
+                word_str = ", ".join(words)
+                pane.write(f"  [dim]{word_str}[/dim]" if answered else f"  {word_str}")
 
     def _refresh_all(self) -> None:
         self._refresh_puzzle()
