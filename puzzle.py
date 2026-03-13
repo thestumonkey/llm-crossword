@@ -45,6 +45,7 @@ class SolverPuzzle(CrosswordPuzzle):
         chars = [c.upper() for c in chars]
         cell_map = self._cell_map
         conflicts = []
+        blocker_ids = set()
         for pos, ((row, col), char) in enumerate(zip(clue.cells(), chars)):
             existing = self.current_grid.cells[row][col].value
             if existing and existing != char:
@@ -53,13 +54,9 @@ class SolverPuzzle(CrosswordPuzzle):
                     "unknown"
                 )
                 conflicts.append(f"pos {pos}: grid='{existing}' (from {blocker}) guess='{char}'")
+                blocker_ids.add(blocker)
         if conflicts:
-            blockers = sorted({
-                next((other.id for other, _ in cell_map[(row, col)] if other is not clue), "unknown")
-                for row, col in clue.cells()
-                if self.current_grid.cells[row][col].value and
-                   self.current_grid.cells[row][col].value != chars[clue.cells().index((row, col))]
-            })
+            blockers = sorted(blocker_ids)
             raise InvalidClueError(
                 f"Conflicts: {'; '.join(conflicts)}. "
                 f"Call filter_candidates again for this clue — the grid now shows blocking letters. "

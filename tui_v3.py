@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 
 from textual.app import App, ComposeResult
 from textual.command import Provider, Hit, Hits
@@ -37,7 +38,7 @@ class TuiLogHandler(logging.Handler):
             pass  # never raise from a log handler
 
 
-import main_v3 as server
+import main as server
 
 
 class CrosswordCommands(Provider):
@@ -275,6 +276,56 @@ class CrosswordApp(App):
             f.write(json.dumps(payload, default=_serialize, indent=2))
             f.write("\n")
 
+    def _on_tool_call(self, name: str, args: dict) -> None:
+        """Log tool invocation to the chat pane before it executes."""
+        if name in ("delete_answer", "undo", "reset"):
+            clue_id = args.get("clue_id", "")
+            self._log(f"  [red]{name}[/red]{f' {clue_id}' if clue_id else ''}")
+        elif name not in ("guess_clue", "get_group", "solve_fragment"):
+            self._log(f"  [dim]{name}({', '.join(f'{k}={v}' for k, v in args.items())})[/dim]")
+
+    def _on_tool_result(self, name: str, args: dict, result_text: str) -> None:
+        """Log the human-readable result for each tool to the chat/debug panes."""
+        if name == "get_group":
+            clue_id = args.get("clue_id", "")
+            ids = [i[0] or i[1] for i in re.findall(r"'id':\s*'([^']+)'|\"id\":\s*\"([^\"]+)\"", result_text)]
+            self._log(f"  [dim]get_group({clue_id}) → {', '.join(ids)}[/dim]")
+
+        elif name == "solve_fragment":
+            for cid, cands in args.get("candidates", {}).items():
+                clue = server.puzzle.get_clue(cid)
+                clue_hint = f" ({clue.text})" if clue else ""
+                words = cands if isinstance(cands, list) else [str(cands)]
+                self._dlog(f"[yellow]{cid}{clue_hint}:[/yellow] {', '.join(words)}")
+            try:
+                rd = json.loads(result_text)
+                if rd.get("error"):
+                    self._log(f"  [red]solve_fragment: {rd['error']}[/red]")
+                    self._dlog(f"[red]solve_fragment error: {rd['error']}[/red]")
+                else:
+                    for d in rd.get("replaced", []):
+                        self._log(f"  [yellow]↩ replaced {d['id']}[/yellow] [dim]{d['old']} → {d['new']}[/dim]")
+                    for p in rd.get("placed", []):
+                        clue = server.puzzle.get_clue(p["id"])
+                        self._log(f"  [green]✓ {p['id']}[/green] [dim]{clue.text if clue else ''}[/dim] → [green]{p['answer']}[/green]")
+                    placed = rd.get("placed", [])
+                    self._dlog(f"[cyan]solve_fragment:[/cyan] {rd.get('solution_count', 0)} solution(s), placed {len(placed)}: " +
+                               "  ".join(f"{p['id']}={p['answer']}" for p in placed))
+                    for i, sol in enumerate(rd.get("alternatives", []), 2):
+                        self._dlog(f"[dim]Alt {i}: {'  '.join(f'{k}={v}' for k, v in sol.items())}[/dim]")
+            except Exception:
+                self._log(f"  [dim]solve_fragment → {result_text[:80]}[/dim]")
+
+        elif name == "guess_clue":
+            clue_id = args.get("clue_id", "")
+            answer = args.get("answer", "")
+            clue = server.puzzle.get_clue(clue_id)
+            m = re.search(r"'error':\s*'([^']+)'|\"error\":\s*\"([^\"]+)\"", result_text)
+            if m:
+                self._log(f"  [red]✗ {clue_id}[/red] [dim]{clue.text if clue else ''}[/dim] → [red]{answer}[/red] [dim]({m.group(1) or m.group(2)})[/dim]")
+            else:
+                self._log(f"  [green]✓ {clue_id}[/green] [dim]{clue.text if clue else ''}[/dim] → [green]{answer}[/green]")
+
     async def _agent_loop(self) -> None:
         from datetime import datetime
         callbacks = server.AgentCallbacks(
@@ -284,6 +335,8 @@ class CrosswordApp(App):
             api_log=self._apilog,
             on_refresh=self._refresh_all,
             on_possibilities_changed=self._refresh_possibilities,
+            on_tool_call=self._on_tool_call,
+            on_tool_result=self._on_tool_result,
         )
         async with server.AgentRunner(callbacks) as runner:
             self._runner = runner
